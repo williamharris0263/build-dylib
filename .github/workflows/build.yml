@@ -1,0 +1,57 @@
+name: Build BundleID Spoof Dylib
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - name: Create spoof.m and Compile
+        run: |
+          cat << 'EOF' > spoof.m
+          #import <Foundation/Foundation.h>
+          #import <objc/runtime.h>
+
+          @implementation NSBundle (BundleIDSpoof)
+          + (void)load {
+              static dispatch_once_t onceToken;
+              dispatch_once(&onceToken, ^{
+                  Class cls = [NSBundle class];
+                  method_exchangeImplementations(
+                      class_getInstanceMethod(cls, @selector(bundleIdentifier)),
+                      class_getInstanceMethod(cls, @selector(spoof_bundleIdentifier))
+                  );
+                  method_exchangeImplementations(
+                      class_getInstanceMethod(cls, @selector(objectForInfoDictionaryKey:)),
+                      class_getInstanceMethod(cls, @selector(spoof_objectForInfoDictionaryKey:))
+                  );
+              });
+          }
+
+          - (NSString *)spoof_bundleIdentifier {
+              NSString *bid = [self spoof_bundleIdentifier];
+              if (self == [NSBundle mainBundle] && [bid hasSuffix:@".new"]) {
+                  return [bid substringToIndex:bid.length - 4];
+              }
+              return bid;
+          }
+
+          - (id)spoof_objectForInfoDictionaryKey:(NSString *)key {
+              id val = [self spoof_objectForInfoDictionaryKey:key];
+              if (self == [NSBundle mainBundle] && [key isEqualToString:@"CFBundleIdentifier"] &&
+                  [val isKindOfClass:[NSString class]] && [val hasSuffix:@".new"]) {
+                  return [val substringToIndex:((NSString *)val).length - 4];
+              }
+              return val;
+          }
+          @end
+          EOF
+
+          xcrun -sdk iphoneos clang -arch arm64 -dynamiclib -fobjc-arc -framework Foundation -mios-version-min=13.0 spoof.m -o libBundleIDSpoof.dylib
+
+      - name: Upload Dylib Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: libBundleIDSpoof
+          path: libBundleIDSpoof.dylib
